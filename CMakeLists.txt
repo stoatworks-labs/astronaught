@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(Astronaught
-    VERSION 0.1.3
+    VERSION 0.1.4
     LANGUAGES CXX
 )
 
@@ -92,12 +92,21 @@ add_library(astronaught_core OBJECT
     source/shaders/Passes.cpp
     source/Astronaught.h
     source/Astronaught.cpp
+    source/ArenaPresets.h
+    source/ArenaPresets.cpp
 )
 
 target_include_directories(astronaught_core PUBLIC source)
 target_link_libraries(astronaught_core PUBLIC ffgl::sdk)
 target_compile_definitions(astronaught_core PUBLIC ASTRONAUGHT_VERSION="${PROJECT_VERSION}")
 set_target_properties(astronaught_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Arena-native presets (presets/arena/**.xml, built by arena_presets.py),
+# written into Resolume's preset folder on first load under a ledger keyed by
+# AN01. See source/ArenaPresets.h.
+# Anywhere but Resolume it writes nothing.
+include(cmake/ArenaPresets.cmake)
+arena_presets_embed(astronaught_core "${CMAKE_CURRENT_SOURCE_DIR}/presets/arena" AN01)
 
 # On Windows/Linux the SDK headers we include pull in <GL/glew.h>. The SDK links
 # GLEW privately, so consumers need it too -- for the include path, and for the

@@ -1,0 +1,54 @@
+{
+  "both": [
+    {
+      "name": "Echoes Only",
+      "params": {
+        "Mode": "4  Heads 2+3",
+        "Repeat Rate": 0.52,
+        "Intensity": 0.5,
+        "Head Spread": 0.602,
+        "Input Level": 0.5,
+        "Saturation": 0.35,
+        "Head Wear": 0.25,
+        "Hiss": 0.18,
+        "Dropouts": 0.0,
+        "Wow & Flutter": 0.35,
+        "Wow": 0.45,
+        "Flutter": 0.4,
+        "Scrape": 0.2,
+        "Reverb Time": 0.45,
+        "Dispersion": 0.5,
+        "Echo Volume": 0.85,
+        "Reverb Volume": 0.0,
+        "Direct Volume": 0.0,
+        "Bass": 0.5,
+        "Treble": 0.5
+      }
+    },
+    {
+      "name": "All Heads Wash",
+      "params": {
+        "Mode": "11 All + Rev",
+        "Repeat Rate": 0.35,
+        "Intensity": 0.7,
+        "Head Spread": 0.602,
+        "Input Level": 0.5,
+        "Saturation": 0.3,
+        "Head Wear": 0.35,
+        "Hiss": 0.2,
+        "Dropouts": 0.0,
+        "Wow & Flutter": 0.3,
+        "Wow": 0.45,
+        "Flutter": 0.35,
+        "Scrape": 0.15,
+        "Reverb Time": 0.8,
+        "Dispersion": 0.75,
+        "Echo Volume": 0.7,
+        "Reverb Volume": 0.75,
+        "Direct Volume": 0.8,
+        "Bass": 0.55,
+        "Treble": 0.4
+      }
+    }
+  ]
+}

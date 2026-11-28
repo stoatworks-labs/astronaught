@@ -1,4 +1,5 @@
 #include "Astronaught.h"
+#include "ArenaPresets.h"
 
 //The SDK's umbrella FFGLSDK.h pulls in every other scoped binding but leaves
 //this one out (SDK b1afaf9), so it has to be reached for by hand.
@@ -56,6 +57,17 @@ constexpr int kClockVotes = 4;
 /// past everything on it in one step and erase the echo. Clamping costs nothing
 /// anybody can see.
 constexpr double kMaxFrameDelta = 0.1;
+
+/// Closer than this to the last frame's time is the same instant drawn again,
+/// not a new frame: Resolume draws one instant for the preview, the output and
+/// the thumbnails, with the same SetTime each time. Half a millisecond is 2000
+/// fps, which no real frame rate reaches.
+constexpr double kRepeatSeconds = 0.0005;
+
+/// More repeats in a row than any host draws one instant for. Past this the
+/// clock is stuck -- a host that never advances it -- and every call counts as
+/// a frame again, exactly as it did before repeats were detected at all.
+constexpr int kMaxRepeats = 8;
 
 /// Where the grain phase wraps. Far enough apart that the seam is uncorrelated
 /// with what came before it, near enough that a float still separates adjacent
@@ -217,6 +229,10 @@ Astronaught::Astronaught()
 	FFGLLog::LogToHost( "Created Astronaught effect" );
 
 	diag::init();
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &astronaught::diag::info );
 }
 
 controls::HostValues Astronaught::hostValues() const
@@ -422,6 +438,34 @@ FFResult Astronaught::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// seconds would be a thousand times fast on Resolume.
 	const double now = ( raw >= 0.0 && clockScale != 0.0 ) ? raw * clockScale : wallNow - wallStart;
 
+	//---------------------------------------------------------------------
+	// The same instant drawn again.
+	//
+	// ☠️ Not a frame, and the machine must not run on it. A repeat has dt = 0,
+	// and at dt = 0 the spring's coefficients are all zero, so the tank pass
+	// writes `acc * 0 + src * 0`: under Resolume, which draws every instant for
+	// the preview and the output, the reverb tank was emptied on every frame
+	// and Reverb Time did nothing. The record head counted DRAWS, so each repeat
+	// laid a second slot of the same instant on the tape, and the span floor
+	// dragged the smoothed span -- and with it the recording density -- down.
+	//
+	// So a repeat winds nothing, records nothing and leaves the tank alone. The
+	// head bus and the tank still hold what this instant's first draw put in
+	// them, and the output stage draws from those, so drawing an instant twice
+	// is the same picture as drawing it once. `astest --repeat` is the check.
+	//
+	// Only a short run of them, though: see kMaxRepeats.
+	//---------------------------------------------------------------------
+	bool repeated = false;
+	if( lastHostTime >= 0.0 )
+	{
+		const double step = now - lastHostTime;
+		if( step >= 0.0 && step < kRepeatSeconds )
+			repeated = ++repeatRun <= kMaxRepeats;
+		else
+			repeatRun = 0;
+	}
+
 	const double dt = ( lastHostTime >= 0.0 ) ? std::clamp( now - lastHostTime, 0.0, kMaxFrameDelta )
 	                                          : 0.0;
 
@@ -440,17 +484,24 @@ FFResult Astronaught::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// The record head passing less often is a recording density, not a stopped
 	// transport, and conflating the two is what would make Repeat Rate stop
 	// dragging the echoes at long delays.
+	//
+	// Not on a repeat: `span` keeps the sweep this instant's first draw made,
+	// and `lastHostTime` stays put so that a run of repeats cannot creep
+	// forward into looking like a frame.
 	//---------------------------------------------------------------------
-	const double previousPosition = position;
-	position                      = transport::advance( renderOut.transport, position, lastHostTime >= 0.0 ? lastHostTime : now, dt );
-	span                          = std::max( 1e-9, position - previousPosition );
+	if( !repeated )
+	{
+		const double previousPosition = position;
+		position                      = transport::advance( renderOut.transport, position, lastHostTime >= 0.0 ? lastHostTime : now, dt );
+		span                          = std::max( 1e-9, position - previousPosition );
 
-	lastHostTime = now;
+		lastHostTime = now;
 
-	// The grain advances with the TAPE and not with the clock, which is what
-	// makes the hiss sit still when the transport is slowed and stream when it
-	// is not.
-	grainPhase = wrapGrain( grainPhase + span * 40.0 );
+		// The grain advances with the TAPE and not with the clock, which is
+		// what makes the hiss sit still when the transport is slowed and stream
+		// when it is not.
+		grainPhase = wrapGrain( grainPhase + span * 40.0 );
+	}
 
 	//---------------------------------------------------------------------
 	// Every allocation FIRST, before anything is bound.
@@ -498,6 +549,9 @@ FFResult Astronaught::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// furthest head in use. Mode 12 has no heads up and needs no reach, so it
 	// falls back to head 3's -- otherwise switching to Reverb Only and back
 	// would find the tape recorded at a density the heads cannot use.
+	//
+	// Not on a repeat, which would average the same sweep in a second time.
+	if( !repeated )
 	{
 		const float reach = renderOut.reach > 0.0f
 		                        ? renderOut.reach
@@ -522,7 +576,12 @@ FFResult Astronaught::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 	//------------------------------------------------------------------
 	// 1. Playback. Every head that is up, off the tape as it stands.
+	//
+	//    Not on a repeat. The bus already holds what the heads read at this
+	//    instant, and reading again would read a tape this instant's Record
+	//    has since written to.
 	//------------------------------------------------------------------
+	if( !repeated )
 	{
 		ScopedFBOBinding fbo( playbackBuffer.GetGLID(), ScopedFBOBinding::RB_REVERT );
 		playbackBuffer.ResizeViewPort();
@@ -546,8 +605,11 @@ FFResult Astronaught::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	//    is still moving and nothing is being written to it, which is a gap in
 	//    the recording and not a gap in the model -- the slot that eventually
 	//    gets written spans the whole interval.
+	//
+	//    The stride counts FRAMES, so a repeat neither records nor counts:
+	//    counting draws laid a second slot of the same instant on the tape.
 	//------------------------------------------------------------------
-	if( ++framesSinceWrite >= writeStride )
+	if( !repeated && ++framesSinceWrite >= writeStride )
 	{
 		framesSinceWrite = 0;
 
@@ -598,11 +660,15 @@ FFResult Astronaught::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// 3. The tank.
 	//
 	//    ⚠️ Fed from the INPUT. In parallel with the tape, not after it.
+	//
+	//    ☠️ Never on a repeat. A repeat's dt is zero, and a tank stepped by no
+	//    time has zero feedback and zero drive: the pass would write black over
+	//    the whole reverb. The output stage reads the front buffer as it stands.
 	//------------------------------------------------------------------
 	const spring::Coeffs tank = spring::coeffs( renderOut.tank, static_cast< float >( dt ) );
 	const int tankBack        = 1 - tankFront;
 
-	if( renderOut.tank.active )
+	if( renderOut.tank.active && !repeated )
 	{
 		ScopedFBOBinding fbo( tankBuffer[ tankBack ].GetGLID(), ScopedFBOBinding::RB_REVERT );
 		tankBuffer[ tankBack ].ResizeViewPort();
@@ -645,6 +711,9 @@ FFResult Astronaught::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 	//------------------------------------------------------------------
 	// 4. The output stage, straight into whatever the host handed us.
+	//
+	//    Every draw, repeats included: this is the only pass whose result the
+	//    host sees, and it reads nothing a repeat changes.
 	//------------------------------------------------------------------
 	{
 		glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );

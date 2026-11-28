@@ -15,8 +15,9 @@
 // the transport at their extremes, a preset applied and held through a host that
 // restates its old values and then echoes the preset's, and dropped by a genuine
 // edit, three frame rates, a stalled frame and a clock jump backwards, two
-// resolution changes (one past Store.cpp's budget), and a run at the fastest
-// tape long enough for the slot table to rebase several times.
+// resolution changes (one past Store.cpp's budget), a run at the fastest
+// tape long enough for the slot table to rebase several times, and instants
+// drawn more than once as Resolume draws them, up to a clock that has stopped.
 
 import { kHostDefaults, PARAM_KEYS, PT_PRESET, kPresets } from '../../port.js';
 
@@ -184,5 +185,22 @@ out.push('size 320 180');
 set('repeatRate', 1.0);
 set('mode', 2);
 frames(700, 10);
+
+// Resolume's habit: every instant drawn three times (preview, output,
+// thumbnails), with the springs in and then on a slow tape whose record head
+// skips frames; then a stopped clock, one instant drawn twenty times, which
+// past kMaxRepeats counts every draw as a frame again.
+const drawnTimes = (n, fps, draws) => {
+  for (let i = 0; i < n; i += 1) {
+    for (let d = 0; d < draws; d += 1) out.push(`frame ${f64(t)}`);
+    t += 1 / fps;
+  }
+};
+set('mode', 10);
+drawnTimes(40, 60, 3);
+set('repeatRate', 0.1);
+drawnTimes(40, 60, 3);
+drawnTimes(1, 60, 20);
+frames(10, 60);
 
 process.stdout.write(`${out.join('\n')}\n`);

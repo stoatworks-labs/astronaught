@@ -460,6 +460,10 @@ export function storeSize(compWidth, compHeight, slots = kSlots, budget = kByteB
 //===========================================================================
 
 const kMaxFrameDelta = 0.1;
+// The repeat guard: closer than this to the last frame's time is the same
+// instant drawn again, and past this many in a row the clock has stopped.
+const kRepeatSeconds = 0.0005;
+const kMaxRepeats = 8;
 const kGrainWrap = 65536.0;
 const kDropBlocks = f(20.0);
 const kHissWidthNew = f(1.5);
@@ -494,6 +498,7 @@ export class AstronaughtFrames {
     this.writeStride = 1;
     this.grainPhase = 0;
     this.lastHostTime = -1;
+    this.repeatRun = 0;
 
     // Store::Ensure's bookkeeping. `resized` is ConsumeResized().
     this.compW = 0;
@@ -593,27 +598,46 @@ export class AstronaughtFrames {
   /**
    * One ProcessOpenGL, CPU side. `hostTime` is seconds, `frameW`/`frameH` the
    * host's viewport. Returns the uniforms for each pass in the order they run,
-   * and `record` / `spring` as null on the frames those passes do not run.
+   * and `record` / `spring` as null on the frames those passes do not run --
+   * and `playback` too on a repeat, when only the output stage draws.
    */
   frame(hostTime, frameW, frameH) {
     frameW = Math.max(1, frameW);
     frameH = Math.max(1, frameH);
 
     const now = hostTime;
+
+    // ☠️ The same instant drawn again winds nothing, records nothing and leaves
+    // the tank alone: at dt = 0 the spring pass would write black over it.
+    // Only a short run of them -- past kMaxRepeats every call is a frame again.
+    let repeated = false;
+    if (this.lastHostTime >= 0) {
+      const step = now - this.lastHostTime;
+      if (step >= 0 && step < kRepeatSeconds) {
+        this.repeatRun += 1;
+        repeated = this.repeatRun <= kMaxRepeats;
+      } else {
+        this.repeatRun = 0;
+      }
+    }
+
     const dt = this.lastHostTime >= 0 ? clamp(now - this.lastHostTime, 0, kMaxFrameDelta) : 0;
     this.dt = dt;
 
     const r = render(this.hostValues());
     this.renderOut = r;
 
-    // Wind the tape on. Every frame, whether or not the record head passes.
-    const previousPosition = this.position;
-    this.position = advance(r.transport, this.position, this.lastHostTime >= 0 ? this.lastHostTime : now, dt);
-    this.span = Math.max(1e-9, this.position - previousPosition);
-    this.lastHostTime = now;
+    // Wind the tape on. Every frame, whether or not the record head passes;
+    // never on a repeat.
+    if (!repeated) {
+      const previousPosition = this.position;
+      this.position = advance(r.transport, this.position, this.lastHostTime >= 0 ? this.lastHostTime : now, dt);
+      this.span = Math.max(1e-9, this.position - previousPosition);
+      this.lastHostTime = now;
 
-    // The grain advances with the TAPE, not with the clock.
-    this.grainPhase = wrapGrain(this.grainPhase + this.span * 40.0);
+      // The grain advances with the TAPE, not with the clock.
+      this.grainPhase = wrapGrain(this.grainPhase + this.span * 40.0);
+    }
 
     this.ensureStore(frameW, frameH);
     const tapeW = this.tapeW;
@@ -630,7 +654,7 @@ export class AstronaughtFrames {
       erased = true;
     }
 
-    {
+    if (!repeated) {
       const reach = r.reach > 0 ? r.reach : f(kSpacing[kHeadCount - 1] * r.spread);
       this.spanAverage = this.spanAverage > 0 ? this.spanAverage * 0.9 + this.span * 0.1 : this.span;
       this.writeStride = strideFor(reach, this.spanAverage);
@@ -640,14 +664,16 @@ export class AstronaughtFrames {
     const tapeHf = f(tapeH);
 
     // 1. Playback: setTapeUniforms, against the tape AS IT STANDS -- before
-    // this frame's Record, which may rebase the origin.
-    const playback = this.tapeUniforms(r);
+    // this frame's Record, which may rebase the origin. Not on a repeat: the
+    // head bus still holds this instant.
+    const playback = repeated ? null : this.tapeUniforms(r);
 
-    // 2. Record, on the frames the record head passes.
+    // 2. Record, on the frames the record head passes. A repeat is not a
+    // frame, so it neither records nor counts.
     let record = null;
     let slot = -1;
-    this.framesSinceWrite += 1;
-    if (this.framesSinceWrite >= this.writeStride) {
+    if (!repeated) this.framesSinceWrite += 1;
+    if (!repeated && this.framesSinceWrite >= this.writeStride) {
       this.framesSinceWrite = 0;
       slot = this.tape.Record(this.position);
       record = {
@@ -667,10 +693,11 @@ export class AstronaughtFrames {
       };
     }
 
-    // 3. The tank. Fed from the INPUT, in parallel with the tape.
+    // 3. The tank. Fed from the INPUT, in parallel with the tape. Never on a
+    // repeat.
     const tank = coeffs(r.tank, f(dt));
     let spring = null;
-    if (r.tank.active) {
+    if (r.tank.active && !repeated) {
       const legOffsets = [];
       for (let i = 0; i < kLegs; i += 1) legOffsets.push(kLegOffsetX[i], kLegOffsetY[i]);
       spring = {
@@ -688,7 +715,7 @@ export class AstronaughtFrames {
     // 4. The output stage.
     const output = this.outputUniforms(r, frameW);
 
-    return { tapeW, tapeH, erased, slot, playback, record, spring, output, tank };
+    return { tapeW, tapeH, erased, slot, playback, record, spring, output, tank, repeated };
   }
 
   /** Astronaught::setTapeUniforms, plus MaxUV. Snapshots the slot table. */

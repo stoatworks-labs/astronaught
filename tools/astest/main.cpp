@@ -22,6 +22,8 @@
     `--chorus`   the three heads wobble independently.
     `--read`     the GLSL tape read against Tape.cpp.
     `--identity` Mix at zero leaves the picture alone, byte for byte.
+    `--alpha`    premultiplied in, premultiplied out: a half-transparent source
+                 is not darkened, and what a key leaves clear stays clear.
     `--presets`  every preset renders something with structure in it.
     `--guard`    a hostile machine leaves no NaN.
 
@@ -38,6 +40,11 @@
     tests ran in.
 
     None of this catches a dead control. See `tools/sweep.py`.
+
+    `--repeat N` draws every frame N times at the same host time, as Resolume
+    does for its preview, its output and its thumbnails. It applies to every
+    render here; `tools/verify.sh` requires a run drawn once and drawn three
+    times to be the same picture to the byte.
 */
 
 #include <OpenGL/OpenGL.h>
@@ -213,6 +220,58 @@ std::vector< unsigned char > testCard( int width, int height, int frame )
 	return rgba;
 }
 
+/// What a test card is: a top-down RGBA8 picture for a given frame.
+using Card = std::vector< unsigned char > ( * )( int width, int height, int frame );
+
+/// Where the keyed card's coverage changes, as fractions of its width, and the
+/// alpha across its middle.
+constexpr float kKeyClearTo    = 0.25f;
+constexpr float kKeyOpaqueFrom = 0.75f;
+constexpr int kKeyHalfAlpha    = 128;
+
+/// The test card, keyed: clear on the left, half-transparent across the
+/// middle, opaque on the right -- and PREMULTIPLIED, which is what an FFGL host
+/// hands an effect. The moving bar crosses all three, so the clear quarter is
+/// clear because the key says so and not because nothing ever goes there.
+///
+/// Clear on the LEFT because the tank drifts its contents to the right: the Z's
+/// longest leg is offset that way (Spring.h), and at a long Reverb Time a tail
+/// of the keyed shape's own coverage, at an alpha of 1/255, travels a seventh of
+/// the frame. That is the reverb doing its job, not a veil, and on this side of
+/// the key it cannot be mistaken for one.
+std::vector< unsigned char > keyedCard( int width, int height, int frame )
+{
+	std::vector< unsigned char > rgba = testCard( width, height, frame );
+
+	for( int y = 0; y < height; ++y )
+	{
+		for( int x = 0; x < width; ++x )
+		{
+			const float u     = static_cast< float >( x ) / width;
+			const int alpha   = u < kKeyClearTo ? 0 : u < kKeyOpaqueFrom ? kKeyHalfAlpha : 255;
+			const size_t p    = ( static_cast< size_t >( y ) * width + x ) * 4;
+			for( int c = 0; c < 3; ++c )
+				rgba[ p + c ] = static_cast< unsigned char >( std::lround( rgba[ p + c ] * alpha / 255.0 ) );
+			rgba[ p + 3 ] = static_cast< unsigned char >( alpha );
+		}
+	}
+
+	return rgba;
+}
+
+/// Nothing at all: a clip that is transparent everywhere.
+std::vector< unsigned char > clearCard( int width, int height, int )
+{
+	return std::vector< unsigned char >( static_cast< size_t >( width ) * height * 4, 0 );
+}
+
+/// Draws per frame: `--repeat N`. Resolume draws the same instant more than
+/// once -- for the preview, the output and the thumbnails, measured in Arena
+/// 7.29 -- with the same SetTime each time, and a plugin that takes each draw
+/// for a frame runs its machine N times as fast. Every render this harness makes
+/// goes through it, so any check can be rerun as Resolume would run it.
+int drawsPerFrame = 1;
+
 //---------------------------------------------------------------------------
 // GL plumbing.
 //---------------------------------------------------------------------------
@@ -367,6 +426,9 @@ struct Driver
 	int width  = 0;
 	int height = 0;
 
+	/// What `run` feeds it.
+	Card card = testCard;
+
 	Driver()
 	{
 		//The harness sends SECONDS. Declared rather than inferred: an absolute
@@ -408,15 +470,23 @@ struct Driver
 	}
 
 	/// Run `frames` frames at `fps`, returning what the last one drew.
+	///
+	/// Each frame is drawn `drawsPerFrame` times, clock and picture unchanged,
+	/// as Resolume draws it. `render` clears the target first, so what is kept
+	/// is the last draw's picture.
 	bool run( const Target& target, int frames, double fps )
 	{
 		for( int i = 0; i < frames; ++i )
 		{
-			const std::vector< unsigned char > card = testCard( target.width, target.height, i );
-			const GLuint input = uploadTexture( card, target.width, target.height );
+			const std::vector< unsigned char > picture = card( target.width, target.height, i );
+			const GLuint input = uploadTexture( picture, target.width, target.height );
 
-			plugin.SetTime( i / fps );
-			const bool ok = render( target, input, target.width, target.height );
+			bool ok = true;
+			for( int draw = 0; draw < drawsPerFrame && ok; ++draw )
+			{
+				plugin.SetTime( i / fps );
+				ok = render( target, input, target.width, target.height );
+			}
 			glDeleteTextures( 1, &input );
 
 			if( !ok )
@@ -1132,6 +1202,217 @@ int checkIdentity()
 }
 
 //---------------------------------------------------------------------------
+// Premultiplied in, premultiplied out.
+//
+// An FFGL host hands an effect PREMULTIPLIED colour and reads what it draws
+// the same way (measured in Arena 7.29). Four things went wrong with that, and
+// every one of them is invisible on an opaque card, which is the only card the
+// other checks use:
+//
+//   - the output stage multiplied the direct signal by its alpha again, so a
+//     half-transparent source came through at a quarter of its light;
+//   - so did the tank's input;
+//   - the tank added Reverb Volume to the alpha of the WHOLE frame: a black
+//     veil, at Reverb Volume's opacity, over everything a keyed clip leaves
+//     clear;
+//   - the tape recorded hiss where nothing was being recorded -- colour with no
+//     alpha under it, which a premultiplied host adds to the layer below.
+//---------------------------------------------------------------------------
+using Settings = std::vector< std::pair< const char*, float > >;
+
+/// A fresh plugin, `frames` frames of `card`, and the last one top-down.
+bool renderCard( Card card, int w, int h, int frames, int preset, const Settings& set,
+                 std::vector< unsigned char >& out )
+{
+	Driver driver;
+	driver.card      = card;
+	const auto names = parameterIndex( driver.plugin );
+
+	if( preset > 0 )
+		driver.plugin.SetFloatParameter( names.at( "Preset" ), static_cast< float >( preset ) );
+
+	for( const auto& kv : set )
+	{
+		const auto it = names.find( kv.first );
+		if( it == names.end() )
+		{
+			fail( std::string( "no parameter called '" ) + kv.first + "'" );
+			return false;
+		}
+		driver.plugin.SetFloatParameter( it->second, kv.second );
+	}
+
+	Target target = makeTarget( w, h );
+	const bool ok = driver.run( target, frames, 60.0 );
+	if( ok )
+		out = flipRows( readBytes( target ), w, h );
+	else
+		fail( "the plugin would not render" );
+	releaseTarget( target );
+	return ok;
+}
+
+/// What is in the columns [u0, u1) of a top-down picture.
+struct Region
+{
+	double rgb       = 0.0;///< mean of the colour channels, 0..255
+	double alpha     = 0.0;///< mean alpha, 0..255
+	size_t nonZero   = 0;  ///< bytes that are not 0
+	size_t bytes     = 0;
+	int maxRgb       = 0;
+	int maxAlpha     = 0;
+	float reachesTo  = 1.0f;///< the furthest column LEFT with anything in it
+};
+
+Region regionOf( const std::vector< unsigned char >& image, int w, int h, float u0, float u1 )
+{
+	Region r;
+	double rgb = 0.0, alpha = 0.0;
+	size_t pixels = 0;
+
+	const int x0 = static_cast< int >( std::ceil( u0 * w ) );
+	const int x1 = std::min( w, static_cast< int >( std::ceil( u1 * w ) ) );
+
+	for( int y = 0; y < h; ++y )
+	{
+		for( int x = x0; x < x1; ++x )
+		{
+			const unsigned char* p = image.data() + ( static_cast< size_t >( y ) * w + x ) * 4;
+			for( int c = 0; c < 4; ++c )
+			{
+				if( p[ c ] != 0 )
+				{
+					++r.nonZero;
+					r.reachesTo = std::min( r.reachesTo, static_cast< float >( x ) / w );
+				}
+			}
+			rgb += ( p[ 0 ] + p[ 1 ] + p[ 2 ] ) / 3.0;
+			alpha += p[ 3 ];
+			r.maxRgb   = std::max( { r.maxRgb, static_cast< int >( p[ 0 ] ), static_cast< int >( p[ 1 ] ),
+			                         static_cast< int >( p[ 2 ] ) } );
+			r.maxAlpha = std::max( r.maxAlpha, static_cast< int >( p[ 3 ] ) );
+			++pixels;
+		}
+	}
+
+	r.bytes = pixels * 4;
+	r.rgb   = pixels ? rgb / pixels : 0.0;
+	r.alpha = pixels ? alpha / pixels : 0.0;
+	return r;
+}
+
+int checkAlpha()
+{
+	std::printf( "premultiplied in, premultiplied out\n" );
+
+	const int w      = 256;
+	const int h      = 144;
+	const int frames = 120;
+
+	//Where a keyed card's clear quarter is judged up to. Far enough inside it
+	//that the tank's spread and the shelves' taps cannot reach -- the check
+	//reports how far in anything did reach, so the margin is on the page.
+	const float kClearJudgedTo = 0.12f;
+
+	char what[ 260 ];
+
+	// 1. Nothing in, nothing out -- with the hiss up and the heads at full, and
+	//    the tank out of circuit so the veil cannot hide it.
+	{
+		std::vector< unsigned char > got;
+		if( renderCard( clearCard, w, h, frames, 0, { { "Hiss", 1.0f }, { "Echo Volume", 1.0f } }, got ) )
+		{
+			const Region r = regionOf( got, w, h, 0.0f, 1.0f );
+			std::snprintf( what, sizeof( what ),
+			               "a clear clip, Hiss and Echo Volume at full: %zu of %zu bytes not 0 (colour up to %d, "
+			               "alpha up to %d)",
+			               r.nonZero, r.bytes, r.maxRgb, r.maxAlpha );
+			check( r.nonZero == 0, what );
+		}
+	}
+
+	// 2. A keyed clip under the tank: what the key leaves clear stays clear.
+	{
+		std::vector< unsigned char > got;
+		const int ambience = 8;//Tape Ambience: all three heads, the springs in, Reverb Volume 0.70
+		if( renderCard( keyedCard, w, h, frames, ambience, {}, got ) )
+		{
+			const Region r    = regionOf( got, w, h, 0.0f, kClearJudgedTo );
+			const Region wide = regionOf( got, w, h, 0.0f, kKeyClearTo );
+			std::snprintf( what, sizeof( what ),
+			               "%s on a keyed clip: %zu of %zu bytes not 0 left of u=%.2f (colour up to %d, alpha up "
+			               "to %d); the key clears below %.2f and the wet bus reaches in to u=%.2f",
+			               presets::label( ambience ), r.nonZero, r.bytes, kClearJudgedTo, r.maxRgb, r.maxAlpha,
+			               kKeyClearTo, wide.reachesTo );
+			check( r.nonZero == 0, what );
+		}
+	}
+
+	// 3. The direct signal is premultiplied already: with the wet bus off, a
+	//    half-transparent source comes through as it went in, to the byte.
+	{
+		std::vector< unsigned char > got;
+		if( renderCard( keyedCard, w, h, frames, 0, { { "Echo Volume", 0.0f }, { "Direct Volume", 1.0f } }, got ) )
+		{
+			const std::vector< unsigned char > want = keyedCard( w, h, frames - 1 );
+			size_t differ = 0;
+			int worst     = 0;
+			for( size_t i = 0; i < want.size(); ++i )
+			{
+				const int d = std::abs( static_cast< int >( got[ i ] ) - static_cast< int >( want[ i ] ) );
+				differ += d != 0;
+				worst = std::max( worst, d );
+			}
+
+			const Region in  = regionOf( want, w, h, kKeyClearTo, kKeyOpaqueFrom );
+			const Region out = regionOf( got, w, h, kKeyClearTo, kKeyOpaqueFrom );
+			std::snprintf( what, sizeof( what ),
+			               "the direct signal, wet bus off: %zu of %zu bytes differ, worst by %d (half-transparent "
+			               "band: colour %.1f in, %.1f out)",
+			               differ, want.size(), worst, in.rgb, out.rgb );
+			check( differ == 0, what );
+		}
+	}
+
+	// 4. The tank is fed premultiplied, and its alpha follows what is in it.
+	//    Direct Volume at 0 so the output IS the tank; the half-transparent band
+	//    against the same band opaque must ring at the band's own fraction of
+	//    the light and of the coverage. Judged well inside the band, where the
+	//    tank's spread from either side does not reach.
+	{
+		const int springOnly = 10;
+		const Settings set   = { { "Direct Volume", 0.0f } };
+
+		std::vector< unsigned char > opaque, keyed;
+		if( renderCard( testCard, w, h, frames, springOnly, set, opaque )
+		    && renderCard( keyedCard, w, h, frames, springOnly, set, keyed ) )
+		{
+			const float u0 = 0.38f, u1 = 0.62f;
+			const Region a = regionOf( opaque, w, h, u0, u1 );
+			const Region b = regionOf( keyed, w, h, u0, u1 );
+
+			const double want      = kKeyHalfAlpha / 255.0;
+			const double light     = a.rgb > 0.0 ? b.rgb / a.rgb : 0.0;
+			const double coverage  = a.alpha > 0.0 ? b.alpha / a.alpha : 0.0;
+			const double tolerance = 0.02;
+
+			std::snprintf( what, sizeof( what ),
+			               "%s, Direct Volume 0: a %.3f-alpha source rings at %.3f of the opaque one's light "
+			               "(colour %.1f vs %.1f)",
+			               presets::label( springOnly ), want, light, b.rgb, a.rgb );
+			check( std::fabs( light - want ) <= tolerance, what );
+
+			std::snprintf( what, sizeof( what ),
+			               "%s, Direct Volume 0: and at %.3f of its coverage (alpha %.1f vs %.1f)",
+			               presets::label( springOnly ), coverage, b.alpha, a.alpha );
+			check( std::fabs( coverage - want ) <= tolerance, what );
+		}
+	}
+
+	return 0;
+}
+
+//---------------------------------------------------------------------------
 // Every preset renders something with structure in it.
 //
 // ⚠️ Three separate rejections, not one. A feedback loop's failures are a black
@@ -1659,8 +1940,12 @@ int pipeFrames( int width, int height, double fps, const std::string& scriptPath
 		}
 
 		const GLuint tex = uploadTexture( in, width, height );
-		driver.plugin.SetTime( frame / fps );
-		const bool ok = driver.render( target, tex, width, height );
+		bool ok          = true;
+		for( int draw = 0; draw < drawsPerFrame && ok; ++draw )
+		{
+			driver.plugin.SetTime( frame / fps );
+			ok = driver.render( target, tex, width, height );
+		}
 		glDeleteTextures( 1, &tex );
 
 		if( !ok )
@@ -1702,6 +1987,7 @@ void usage()
 	    "  --chorus               the three heads wobble independently\n"
 	    "  --read                 the GLSL tape read against Tape.cpp\n"
 	    "  --identity             Mix at zero is transparent\n"
+	    "  --alpha                premultiplied in and out; clear stays clear\n"
 	    "  --presets              every preset renders structure\n"
 	    "  --guard                a hostile machine leaves no NaN\n"
 	    "  --all                  every check above\n"
@@ -1715,7 +2001,9 @@ void usage()
 	    "  --frames N             frames to run before the one that is kept\n"
 	    "  --fps N                frame rate to run them at\n"
 	    "  --preset N             apply factory preset N (1-based)\n"
-	    "  --set \"Name=value\"     set a control by its host-facing name\n" );
+	    "  --set \"Name=value\"     set a control by its host-facing name\n"
+	    "  --repeat N             draw every frame N times at the same time, as\n"
+	    "                         Resolume does (preview, output, thumbnails)\n" );
 }
 } // namespace
 
@@ -1782,9 +2070,11 @@ int main( int argc, char** argv )
 			wantPipe = true;
 		else if( arg == "--script" )
 			scriptPath = next();
+		else if( arg == "--repeat" )
+			drawsPerFrame = std::max( 1, std::atoi( next().c_str() ) );
 		else if( arg == "--all" )
-			checks = { "modes", "ratios", "delay", "rate",     "drag", "chorus",
-				       "names", "read",   "identity", "presets", "guard" };
+			checks = { "modes", "ratios", "delay",    "rate",  "drag",    "chorus",
+				       "names", "read",   "identity", "alpha", "presets", "guard" };
 		else if( arg.rfind( "--", 0 ) == 0 )
 			checks.push_back( arg.substr( 2 ) );
 		else
@@ -1835,6 +2125,8 @@ int main( int argc, char** argv )
 				checkRead();
 			else if( c == "identity" )
 				checkIdentity();
+			else if( c == "alpha" )
+				checkAlpha();
 			else if( c == "presets" )
 				checkPresets();
 			else if( c == "guard" )

@@ -307,10 +307,22 @@ vec4 recordSignal( vec2 p )
 	return dry * TapeDrive * room + back * Intensity;
 }
 
+/// Whether anything is being recorded at a point: the input or the feedback,
+/// whichever covers it. 1 wherever the input is opaque, exactly.
+float recordCoverage( vec2 p )
+{
+	vec2 q = clamp( p, 0.0, 1.0 );
+	return clamp( max( texture( InputTexture, q * InputMaxUV ).a, texture( PlaybackTexture, q ).a ), 0.0, 1.0 );
+}
+
 void main()
 {
 	float dx = TapeTexelX;
 
+	// ⚠️ Everything here is PREMULTIPLIED. An FFGL host hands an effect
+	// premultiplied colour and reads its output the same way, so the signal is
+	// taken as it comes -- never multiplied by its own alpha again, which would
+	// square the alpha of every soft edge and half-transparent pixel.
 	vec4 c  = recordSignal( uv );
 	vec4 l1 = recordSignal( uv + vec2( -dx, 0.0 ) );
 	vec4 r1 = recordSignal( uv + vec2( dx, 0.0 ) );
@@ -320,14 +332,25 @@ void main()
 	vec3 sig = gapLoss( c.rgb, l1.rgb, r1.rgb, l2.rgb, r2.rgb, TapeWear );
 
 	sig = tapeKnee( sig, TapeSat );
-	sig += tapeHiss( uv );
+
+	// The oxide's noise, on what is being recorded. Unweighted, a transparent
+	// region of a keyed source went onto the tape as hiss with no alpha under
+	// it, which a host reading premultiplied colour ADDS to the layer below: a
+	// grain over everything the clip does not cover.
+	sig += tapeHiss( uv ) * recordCoverage( uv );
 	sig *= dropoutGain( uv );
 
-	// Alpha carries so that an echo of a keyed source is keyed too, but it is
-	// not put through the knee: alpha is coverage and not a level, and
-	// compressing it would make a hard-edged source come off the tape with a
-	// soft matte for no reason anybody asked for.
-	float a = clamp( c.a, 0.0, 1.0 ) * dropoutGain( uv );
+	// Alpha carries so that an echo of a keyed source is keyed too, and it goes
+	// through the same gap loss as the colour: a filter on premultiplied colour
+	// that leaves the alpha alone smears colour past the edge of a key with no
+	// coverage under it, a fringe of added light round every keyed shape. The
+	// gap loss is a low-pass of unity gain, so it moves coverage without
+	// scaling it -- unlike the output stage's shelves, which are gains and stay
+	// on the colour. It is NOT put through the knee: alpha is coverage and not
+	// a level, and compressing it would make a hard-edged source come off the
+	// tape with a soft matte for no reason anybody asked for.
+	float a = gapLoss( vec3( c.a ), vec3( l1.a ), vec3( r1.a ), vec3( l2.a ), vec3( r2.a ), TapeWear ).x;
+	a = clamp( a, 0.0, 1.0 ) * dropoutGain( uv );
 
 	fragColor = vec4( clamp( sig, 0.0, 1.0 ), a );
 }
@@ -352,7 +375,11 @@ uniform float TankAspectWH;
 /// so what a single frame's tap pattern looks like matters far less than that
 /// it is cheap -- after a dozen trips the difference between a ring and a
 /// Gaussian is invisible and the cost difference is not.
-vec3 leg( int i, vec2 p )
+///
+/// All four channels: the tank holds premultiplied colour, and its alpha is
+/// the coverage of what is ringing in it, spread and decayed exactly as the
+/// colour is.
+vec4 leg( int i, vec2 p )
 {
 	vec2 o = LegOffset[ i ];
 	vec2 q = clamp( p + o, 0.0, 1.0 );
@@ -360,21 +387,24 @@ vec3 leg( int i, vec2 p )
 	float rx = TankSpread / max( 0.0001, TankAspectWH );
 	float ry = TankSpread;
 
-	vec3 acc = texture( TankTexture, q ).rgb * 0.36;
-	acc += texture( TankTexture, clamp( q + vec2( rx, 0.0 ), 0.0, 1.0 ) ).rgb * 0.16;
-	acc += texture( TankTexture, clamp( q - vec2( rx, 0.0 ), 0.0, 1.0 ) ).rgb * 0.16;
-	acc += texture( TankTexture, clamp( q + vec2( 0.0, ry ), 0.0, 1.0 ) ).rgb * 0.16;
-	acc += texture( TankTexture, clamp( q - vec2( 0.0, ry ), 0.0, 1.0 ) ).rgb * 0.16;
+	vec4 acc = texture( TankTexture, q ) * 0.36;
+	acc += texture( TankTexture, clamp( q + vec2( rx, 0.0 ), 0.0, 1.0 ) ) * 0.16;
+	acc += texture( TankTexture, clamp( q - vec2( rx, 0.0 ), 0.0, 1.0 ) ) * 0.16;
+	acc += texture( TankTexture, clamp( q + vec2( 0.0, ry ), 0.0, 1.0 ) ) * 0.16;
+	acc += texture( TankTexture, clamp( q - vec2( 0.0, ry ), 0.0, 1.0 ) ) * 0.16;
 
 	return acc;
 }
 
 void main()
 {
-	vec3 acc = vec3( 0.0 );
+	vec4 acc = vec4( 0.0 );
 	for( int i = 0; i < 3; ++i )
 		acc += leg( i, uv ) * LegGain[ i ];
 
+	// ⚠️ PREMULTIPLIED, as the host hands it over, so it goes in as it is.
+	// Multiplying the colour by alpha here again squared the alpha of the tank's
+	// input: a half-transparent source rang at a quarter of its light.
 	vec4 src = texture( SourceTexture, clamp( uv, 0.0, 1.0 ) * SourceMaxUV );
 
 	// ☠️ The drive is scaled by (1 - feedback), which makes this a NORMALISED
@@ -387,12 +417,12 @@ void main()
 	// Normalised, a continuously driven tank settles at the input level and the
 	// Reverb Time control changes how long it takes to get there and to die
 	// away, which is what the control is for.
-	vec3 tank = acc * TankFeedback + src.rgb * src.a * TankDrive * ( 1.0 - TankFeedback );
+	vec4 tank = acc * TankFeedback + src * TankDrive * ( 1.0 - TankFeedback );
 
 	// Clamped, not wrapped. A tank driven past unity is a tank that howls, and
 	// a howl that wraps round to black is an artefact of the number format
-	// rather than of the spring.
-	fragColor = vec4( clamp( tank, 0.0, 4.0 ), 1.0 );
+	// rather than of the spring. Coverage cannot howl past full.
+	fragColor = vec4( clamp( tank.rgb, 0.0, 4.0 ), clamp( tank.a, 0.0, 1.0 ) );
 }
 `;
 
@@ -412,11 +442,15 @@ uniform float MixAmount;
 uniform float OutTexelX;
 
 /// The wet bus at one point: heads plus tank, at their own levels.
+///
+/// ☠️ The tank's OWN alpha, not 1. Adding \`vec4(tank, 1) * ReverbVolume\` put
+/// Reverb Volume into the alpha of every pixel in the frame, whether or not
+/// anything was ringing there, so a keyed or transparent clip came out under a
+/// black veil at the Reverb Volume's opacity.
 vec4 wetAt( vec2 p )
 {
 	vec2 q = clamp( p, 0.0, 1.0 );
-	return texture( PlaybackTexture, q ) * EchoVolume
-	       + vec4( texture( TankTexture, q ).rgb, 1.0 ) * ReverbVolume;
+	return texture( PlaybackTexture, q ) * EchoVolume + texture( TankTexture, q ) * ReverbVolume;
 }
 
 void main()
@@ -432,11 +466,18 @@ void main()
 	vec3 low  = w.rgb * 0.34 + ( l1.rgb + r1.rgb ) * 0.22 + ( l2.rgb + r2.rgb ) * 0.11;
 	vec3 high = w.rgb - low;
 
+	// Colour only. The split is the identity -- low + high is the bus itself
+	// -- and the shelves are gains on the two halves, which is a brightness
+	// and not a coverage: shelving the alpha as well would make Bass a control
+	// of how opaque the echoes are. So the bus's own alpha is the wet coverage.
 	vec3 wet = low * BassGain + high * TrebleGain;
 
 	vec4 direct = texture( InputTexture, clamp( uv, 0.0, 1.0 ) * InputMaxUV );
 
-	vec3 rgb = direct.rgb * direct.a * DirectVolume + wet;
+	// ⚠️ Premultiplied already, as the host hands it over. \`direct.rgb *
+	// direct.a\` was the straight-alpha habit, and squared the alpha of every
+	// soft edge and half-transparent pixel of the source.
+	vec3 rgb = direct.rgb * DirectVolume + wet;
 
 	// Alpha is coverage: whichever of the direct signal and the wet bus is
 	// present makes the pixel present. Summing them instead would make an echo

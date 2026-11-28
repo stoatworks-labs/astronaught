@@ -256,7 +256,12 @@ private:
 	double hostTime     = -1.0;
 	double lastHostTime = -1.0;
 
-	double clockScale   = 0.0;///< 0 until decided; then 1.0 or 0.001
+	/// Draws in a row at the same host time. A few are the host drawing one
+	/// instant more than once (preview, output, thumbnails); a long run is a
+	/// clock that has stopped. See ProcessOpenGL.
+	int repeatRun = 0;
+
+	double clockScale  = 0.0;///< 0 until decided; then 1.0 or 0.001
 	double lastWallTime = -1.0;
 	double wallStart    = -1.0;
 	int secondsVotes    = 0;

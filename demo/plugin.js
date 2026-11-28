@@ -200,8 +200,9 @@ function createRenderer(gl, quad) {
     tankBuffer[0].ensure(plan.tapeW, plan.tapeH, gl.RGBA16F);
     tankBuffer[1].ensure(plan.tapeW, plan.tapeH, gl.RGBA16F);
 
-    // 1. Playback. Every head that is up, off the tape as it stands.
-    playbackPass(plan.playback);
+    // 1. Playback. Every head that is up, off the tape as it stands -- except
+    // on a repeat of the same instant, when the bus already holds it.
+    if (plan.playback) playbackPass(plan.playback);
 
     // 2. Record. Only on the frames the record head passes.
     if (plan.record) {

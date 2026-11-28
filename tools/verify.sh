@@ -133,23 +133,28 @@ if [ -f "$BINARY" ]; then
     # above only because nm's output is small enough to fit the pipe buffer
     # before grep can exit. That difference is what made it look like a linker
     # problem rather than a shell one.
+    # ☠️ And then fed to grep as a HERE-STRING, not through `printf | grep -q`,
+    # which is the same pipe again: once the embedded Arena preset XML took
+    # `strings` past the 64 KB pipe buffer (147 KB over both slices), bash's
+    # printf died of SIGPIPE on every run and both checks below failed with
+    # their strings present.
     symbols=$(nm -gU "$BINARY" 2>/dev/null)
     text=$(strings "$BINARY" 2>/dev/null)
 
-    if printf '%s' "$symbols" | grep -q "_plugMain"; then
+    if grep -q "_plugMain" <<<"$symbols"; then
         ok "exports _plugMain"
     else
         bad "no _plugMain -- the host will dlopen this and find nothing"
     fi
 
-    if printf '%s' "$text" | grep -q "Astronaught FFGL effect"; then
+    if grep -q "Astronaught FFGL effect" <<<"$text"; then
         ok "the CFFGLPluginInfo survived the link"
     else
         bad "the plugin registration was dropped -- is astronaught_core still an OBJECT library?"
     fi
 
-    if printf '%s' "$text" | grep -q "^astronaught 0\."; then
-        ok "carries a build stamp ($(printf '%s' "$text" | grep -m1 '^astronaught 0\.'))"
+    if grep -q "^astronaught 0\." <<<"$text"; then
+        ok "carries a build stamp ($(grep -m1 '^astronaught 0\.' <<<"$text"))"
     else
         bad "no build stamp -- PluginEntry.cpp is not in the bundle target"
     fi
@@ -178,13 +183,51 @@ head_ "the machine"
 if [ ! -x "$ASTEST" ]; then
     bad "astest was not built"
 else
-    for check in modes ratios delay rate drag chorus names read identity presets guard; do
+    for check in modes ratios delay rate drag chorus names read identity alpha presets guard; do
         if "$ASTEST" "--$check" >/tmp/astest.$check.log 2>&1; then
             ok "--$check"
         else
             bad "--$check -- see /tmp/astest.$check.log"
         fi
     done
+fi
+
+#---------------------------------------------------------------------------
+# The same instant drawn more than once.
+#
+# Resolume draws every instant for its preview, its output and its thumbnails,
+# with the same SetTime each time (measured in Arena 7.29). Each of those draws
+# used to run the whole machine at dt = 0: the tank pass wrote black over the
+# reverb, so the springs were emptied every frame, and the record head laid the
+# same instant on the tape again. A run drawn once and the same run drawn three
+# times must be the same picture to the byte -- with the springs in, with the
+# heads alone, and on a slow tape whose record head skips frames.
+#---------------------------------------------------------------------------
+head_ "the same instant drawn three times is one frame"
+
+if [ ! -x "$ASTEST" ]; then
+    skip "astest was not built"
+else
+    repeat_dir=$(mktemp -d)
+    for run in "0 120 the defaults (heads 2 and 3)" \
+               "8 120 Tape Ambience (three heads and the springs)" \
+               "10 120 Spring Only (the tank alone)" \
+               "3 240 Long Throw (a slow tape, stride 2)"; do
+        read -r preset frames label <<<"$run"
+        if "$ASTEST" --size 320x180 --frames "$frames" --preset "$preset" \
+               --out "$repeat_dir/once.png" >/dev/null 2>&1 \
+           && "$ASTEST" --size 320x180 --frames "$frames" --preset "$preset" --repeat 3 \
+               --out "$repeat_dir/thrice.png" >/dev/null 2>&1; then
+            if cmp -s "$repeat_dir/once.png" "$repeat_dir/thrice.png"; then
+                ok "$label: drawn once and drawn three times are the same picture"
+            else
+                bad "$label: drawing each frame three times changed the picture"
+            fi
+        else
+            bad "$label: astest would not render"
+        fi
+    done
+    rm -rf "$repeat_dir"
 fi
 
 #---------------------------------------------------------------------------
@@ -233,6 +276,29 @@ elif demo/tools/crosscheck/crosscheck.sh >/tmp/astest.demo-port.log 2>&1; then
     ok "the demo's port agrees with the plugin class, frame for frame ($(grep -m1 'frames,' /tmp/astest.demo-port.log | sed 's/^ *//'))"
 else
     bad "the demo's port has drifted from the plugin -- see /tmp/astest.demo-port.log"
+fi
+
+# ---------------------------------------------------------------------------
+# Resolume's own preset menu.
+#
+# presets/arena.json is generated from source/Presets.h by
+# tools/arena_presets_table.py, and the XML CMake compiles in is built from presets/arena.json by
+# stoatworks-backend/resolume-presets. Both must be current. The kit lives outside
+# this repo, so a machine without the backend checkout skips that half.
+# ---------------------------------------------------------------------------
+head_ "Arena presets: Resolume's own menu matches the Preset control"
+if python3 tools/arena_presets_table.py --check >/dev/null; then
+    ok "presets/arena.json agrees with source/Presets.h"
+else
+    bad "presets/arena.json is stale against source/Presets.h: run tools/arena_presets_table.py"
+fi
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [ ! -f "$KIT" ]; then
+    skip "presets/arena/**.xml against presets/arena.json -- no kit at $KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+    ok "presets/arena/**.xml agrees with presets/arena.json"
+else
+    bad "presets/arena/**.xml is stale: run $KIT build ."
 fi
 
 #---------------------------------------------------------------------------

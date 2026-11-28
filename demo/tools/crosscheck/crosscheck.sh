@@ -37,7 +37,8 @@ version="$( sed -n 's/^[[:space:]]*VERSION \([0-9.]*\)$/\1/p' "$REPO/CMakeLists.
 sources=( "$REPO"/source/Diag.cpp "$REPO"/source/Heads.cpp "$REPO"/source/Transport.cpp "$REPO"/source/Tape.cpp
           "$REPO"/source/Spring.cpp "$REPO"/source/Controls.cpp "$REPO"/source/PassBuffer.cpp "$REPO"/source/Store.cpp
           "$REPO"/source/shaders/Vertex.cpp "$REPO"/source/shaders/Tape.cpp "$REPO"/source/shaders/Medium.cpp
-          "$REPO"/source/shaders/Passes.cpp "$REPO"/source/Astronaught.cpp "$REPO/external/ffgl/source/lib/FFGLSDK.cpp" )
+          "$REPO"/source/shaders/Passes.cpp "$REPO"/source/Astronaught.cpp "$REPO/external/ffgl/source/lib/FFGLSDK.cpp"
+          "$HERE/arena_presets_stub.cpp" )
 flags=( -std=c++17 -O2 -DGL_SILENCE_DEPRECATION -DASTRONAUGHT_VERSION="\"$version\"" -I "$REPO/source"
         -I "$REPO/external/ffgl/source/lib" -framework OpenGL -framework AppKit -w )
 
