@@ -7,8 +7,11 @@
 > are checked against Roland's own published tables, and the behaviour the whole
 > design exists for (that changing the tape speed **drags** the echoes already
 > recorded rather than re-timing them) is measured rather than taken on trust.
-> It's been run in Resolume Arena 7.27.1 on macOS and on Windows;
-> [Status](#status) says what that does and doesn't cover.
+> An earlier build was run in Resolume Arena 7.27.1 on macOS and on Windows.
+> v0.1.4 has been loaded in Arena 7.29 on macOS, where every preset in
+> Resolume's own menu is listed and recalls exactly the values it should; v0.1.4
+> on Windows: in Arena 7.27.1 in a virtual machine with no graphics card, the CI build loads with all 28 controls as they should be, draws, and lists all twelve presets, each recalling exactly. [Status](#status) says what that does and
+> doesn't cover.
 
 A video signal put through a Space Echo, because somebody had to.
 
@@ -163,11 +166,51 @@ picture has no negative half, so anything that sums accumulates, every time.
 - **The spring tank is a normalised one-pole**, so a continuously driven tank
   settles at the input level rather than at ten times it.
 
+## Fixed in v0.1.4
+
+- **Resolume draws each instant more than once** (for its preview, its output
+  and its thumbnails), and every one of those draws used to run the whole
+  machine. The spring tank was emptied on every frame, so Reverb Time did
+  nothing and **Spring Only** with Direct Volume at 0 went to black; and the
+  record head laid the same instant on the tape again, so echoes were recorded
+  at the wrong density. A repeated draw now winds nothing, records nothing and
+  leaves the tank alone: it just draws the output again.
+- **Keyed and transparent clips.** The reverb laid a dark veil over the whole
+  frame at the Reverb Volume's opacity, half-transparent areas came out too
+  dark, and hiss showed over areas the clip doesn't cover. The tape, the tank
+  and the output now treat alpha as coverage, so what a key leaves clear stays
+  clear. Opaque clips are unchanged.
+
+## Presets in Resolume's preset menu
+
+**Resolume's own preset menu** (the dropdown at the top of the effect's panel)
+has twelve from v0.1.4: the ten in the plugin's Preset control (Slapback, Three
+Heads, Long Throw, Dub Siren, Runaway, Chorus Tape, Roll Tear, Tape Ambience,
+Sick Transport and Spring Only), which also set that control so the two agree,
+and two that are Arena-only:
+
+- **Echoes Only**: heads 2 and 3 with the direct signal off, so you see nothing
+  but the echoes.
+- **All Heads Wash**: every head into a long, dense reverb.
+
+There's nothing to install: the first time Arena or Avenue loads Astronaught,
+it writes them into `Documents/Resolume Arena/Presets/Video Effects/SW Astronaught/`
+(Avenue's own folder in Avenue) before Resolume reads that folder. Loaded
+anywhere but Resolume, it writes nothing. They set every control of the machine
+and leave Mix and Arena's own Opacity alone. Arena lists the Mode positions by
+the plugin's own option names, which keep their double space after a
+single-digit position (`4  Heads 2+3`), so anything that sets Mode by name
+(REST, Companion) has to match it. Astronaught only replaces a preset it wrote
+and you haven't changed: edit one and yours stays, delete one and it stays gone.
+Delete the folder to get them all back, or set `STOATWORKS_ARENA_PRESETS=off` to
+stop it writing anything.
+
 ## Status
 
-`tools/verify.sh` runs 23 checks against a clean universal build, driving the
+`tools/verify.sh` runs 30 checks against a clean universal build, driving the
 real plugin class through the real FFGL sequence in a headless OpenGL 4.1 core
-context.
+context. The Arena preset XML check is skipped, and says so, on a machine
+without the stoatworks-backend checkout.
 
 | check | what it establishes |
 |---|---|
@@ -179,10 +222,13 @@ context.
 | `--chorus` | head 3 is 3× head 1 to 0.0000% with a steady transport and 2.01% off at the default trim, rising with the trim |
 | `--read` | the GLSL tape read agrees with `Tape.cpp` on every row, to 1.6e-6 |
 | `--identity` | Mix at zero returns the picture byte for byte — 0 of 230400 |
+| `--alpha` | premultiplied in and out: a clear clip with the hiss and the heads up stays clear, a keyed clip under the tank stays clear where the key is, a half-transparent source comes through the direct path to the byte, and the tank rings at the source's own fraction of the light and of the coverage. All five failed on the old shaders |
+| `--repeat 3` | four runs (the defaults, Tape Ambience, Spring Only, and Long Throw on a slow tape whose record head skips frames) drawn once and drawn three times an instant are the same picture to the byte. All four differed before |
 | `--presets` | all ten factory presets render structure, judged on the standard deviation of luma with dark, flat and blown-out rejected separately |
 | `--guard` | four hostile machines, including the loop past unity, leave 0 non-finite samples |
 | `tools/sweep.py` | all 22 controls reach the picture |
-| `demo/tools/` | the browser demo runs the plugin's shaders character for character, and its port of the CPU half agrees with the plugin class over 3,010 frames |
+| `demo/tools/` | the browser demo runs the plugin's shaders character for character, and its port of the CPU half agrees with the plugin class over 3,280 frames |
+| Arena presets | Resolume's preset menu matches the Preset control (`tools/arena_presets_table.py --check`), and the compiled-in XML matches that (the preset kit's `build . --check`) |
 
 Plus the release checks, run locally where they're cheap: the bundle is
 universal by `lipo`, exports `_plugMain`, keeps its `CFFGLPluginInfo` through the
@@ -193,8 +239,16 @@ been since v0.1.0.
 
 ### In Resolume
 
-Verified in **Arena 7.27.1 rev 15990** on both platforms, with the same host build
-on each, so any difference between them is the plugin rather than the host.
+**v0.1.4 in Arena 7.29 on macOS:** loaded, and every preset in Resolume's own
+menu is listed and recalls exactly the values `presets/arena.json` asks for
+(`arena_presets.py check`, from stoatworks-backend/resolume-presets). That check
+sets values and reads them back; it never looks at the picture. The repeat-draw
+and alpha fixes are proved in `astest`, not in Arena. v0.1.4 on Windows:
+in Arena 7.27.1 in a virtual machine with no graphics card, the CI build loads with all 28 controls as they should be, draws, and lists all twelve presets, each recalling exactly.
+
+The table is an earlier build, verified in **Arena 7.27.1 rev 15990** on both
+platforms, with the same host build on each, so any difference between them is
+the plugin rather than the host.
 
 | | macOS | Windows |
 |---|---|---|
@@ -279,10 +333,10 @@ a browser that won't give it that gets a smaller tape and is told so.
 
 The CPU half (the transport, the slot table, the controls, the presets) is a JavaScript
 port, and `demo/tools/crosscheck/` holds it to the **real plugin class** in a GL context:
-3,010 frames, every uniform read back out of its four programs. Every integer and
+3,280 frames, every uniform read back out of its four programs. Every integer and
 parameter is identical, and against the plugin built without fused multiply-adds (its
-Intel slice's arithmetic) 99.6% of the 898,803 values are bit-identical and the rest one
-unit in the last place of a float. Frames from the page and from `astest` at the same
+Intel slice's arithmetic) 99.515% of the 980,073 values are bit-identical and the rest
+within the check's 1e-5 relative tolerance. Frames from the page and from `astest` at the same
 settings agree to within a level or two of 255, bar a few dropout blocks.
 
 It needs WebGL2 with `EXT_color_buffer_float`. The plugin has no audio input, so nothing's
@@ -305,6 +359,8 @@ dev build, but verify with `lipo`, never with the build log.
     tools/verify.sh                # everything
     ./build/astest --all           # the machine
     python3 tools/sweep.py         # no dead controls
+    ./build/astest --alpha         # premultiplied in and out; clear stays clear
+    ./build/astest --out /tmp/f.png --preset 10 --repeat 3   # drawn as Resolume draws it
     ./build/astest --out /tmp/f.png --preset 2 --frames 150
     ./build/astest --stats --set "Intensity=0.8"
 

@@ -105,6 +105,40 @@ Any future change that "restores fidelity" by removing one of these should run
 - **The playback head sweeps from the START of the frame.** `position` has
   already been advanced by the time the pass runs, and handing that over puts
   every head one frame of tape further on than it is.
+- ☠️ **Resolume draws the same instant several times, and a repeat is not a
+  frame.** It draws each instant for its preview, its output and its
+  thumbnails, with the same SetTime each time (measured in Arena 7.29). Up to
+  0.1.3 every one of those draws ran the whole machine at dt = 0. At dt = 0 the
+  spring's coefficients are all zero, so the tank pass wrote `acc * 0 + src * 0`
+  and the tank was emptied on every frame: Reverb Time did nothing, and Spring
+  Only at Direct Volume 0 was black. The record head counted DRAWS, so each
+  repeat laid a second slot of the same instant on the tape, and the span floor
+  dragged the smoothed span, and with it the recording density, down. Now a
+  step under `kRepeatSeconds` (0.5 ms) is a repeat: it winds nothing, records
+  nothing, leaves the tank alone, and keeps `span` and `lastHostTime`, so a run
+  of repeats can't creep forward into looking like a frame. The head bus and
+  the tank still hold the instant's first draw, and only the output stage draws
+  from them. More than `kMaxRepeats` (8) in a row is a stopped clock, and every
+  call counts as a frame again. verify.sh draws four runs once and three times
+  and compares to the byte; all four differed before.
+- ☠️ **Everything is premultiplied, in and out.** An FFGL host hands an effect
+  premultiplied colour and reads its output the same way. Three habits from the
+  straight-alpha world were each wrong here, and opaque test cards hid all three:
+  `direct.rgb * direct.a` and the same on the tank's input squared the alpha of
+  every soft edge (a half-transparent source rang at a quarter of its light);
+  adding `vec4( tank, 1 ) * ReverbVolume` put Reverb Volume into the alpha of
+  every pixel, a black veil over a keyed clip; and unweighted hiss went onto the
+  tape with no alpha under it, which the host ADDS to the layer below. The tank
+  now carries its own alpha, hiss is weighted by what is being recorded, and
+  the gap loss filters alpha with the colour (a low-pass of unity gain moves
+  coverage without scaling it). The knee and the Bass/Treble shelves stay off
+  the alpha: those are levels, not coverage. `astest --alpha` has five checks,
+  and all five failed on the old shaders.
+- ☠️ **`printf | grep -q` is the same pipe again.** verify.sh captures `nm` and
+  `strings` into variables (the pipefail trap above) and then feeds grep a
+  here-string. Once the embedded Arena preset XML took `strings` past the 64 KB
+  pipe buffer (147 KB over both slices), bash's printf died of SIGPIPE on every
+  run and both string checks failed with their strings present.
 
 ## Fleet traps that apply here
 
@@ -145,13 +179,28 @@ only where this repo depends on them.
 - the drag and the chorus, as measurements rather than assertions
 - the GLSL tape read against `Tape.cpp`, to 1.6e-6 on every row
 - transparency at Mix 0, byte for byte
+- premultiplied in and out: clear stays clear, a key's clear area stays clear
+  under the tank, the direct path passes a half-transparent source to the byte,
+  and the tank rings at the source's own fraction of light and coverage
+- a run drawn three times an instant is the same picture as one drawn once, on
+  four runs including the tank alone and a slow tape that skips frames
 - all ten presets render structure; four hostile machines leave no NaN
 - all 22 controls reach the picture
 - the bundle is universal, exports `plugMain`, and its plist names the binary
   that is on disk
+- Resolume's preset menu matches `Presets.h`, and the compiled-in XML matches
+  that (when the stoatworks-backend checkout is there)
 
-**Verified in Resolume Arena 7.27.1 rev 15990**, on macOS (Apple M4 Max, GL 4.1
-Metal) and on Windows (win-lab, Mesa llvmpipe 26.2.0, GL 4.5, no GPU):
+**Verified in Arena 7.29 on macOS, for v0.1.4:** loaded, and every preset in
+Resolume's own menu is listed and recalls exactly the values
+`presets/arena.json` asks for (`arena_presets.py check`). That check sets
+values and reads them back; it never looks at the picture, so the repeat and
+alpha fixes are proved in `astest`, not in Arena. v0.1.4 on Windows:
+in Arena 7.27.1 in a virtual machine with no graphics card, the CI build loads with all 28 controls as they should be, draws, and lists all twelve presets, each recalling exactly.
+
+**Verified in Resolume Arena 7.27.1 rev 15990**, with an earlier build, on macOS
+(Apple M4 Max, GL 4.1 Metal) and on Windows (win-lab, Mesa llvmpipe 26.2.0,
+GL 4.5, no GPU):
 
 - registers as `Astronaught` uid `AN01` category 1 on both
 - all four shader programs compile under **two different GLSL compilers**
@@ -176,6 +225,60 @@ The 4K figure deserves one caution: the store is capped at 1365×768 by its byte
 budget, so 4K is cheap *because the echoes are at a quarter of the composition's
 linear resolution*. That is defensible — see Store.h — but it is not the same
 statement as "it is fast at 4K".
+
+## Resolume's own preset menu, from 0.1.4
+
+The plugin carries twelve Arena-native presets and writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Astronaught/` (Avenue's own
+folder in Avenue) on first load: the ten rows of `source/Presets.h`, plus Echoes
+Only (heads 2+3, direct off) and All Heads Wash (every head into a long, dense
+reverb) from `presets/arena-extra.json`.
+
+```
+source/Presets.h  +  presets/arena-extra.json
+        │  tools/arena_presets_table.py
+        ▼
+presets/arena.json
+        │  arena_presets.py build .   (stoatworks-backend/resolume-presets)
+        ▼
+presets/arena/Video Effects/SW Astronaught/*.xml
+        │  arena_presets_embed(astronaught_core … AN01)   CMakeLists.txt
+        ▼
+compiled in; installBundled( &astronaught::diag::info ) in the constructor
+```
+
+`tools/verify.sh` checks both arrows are current. The kit lives outside this
+repo, so a machine without the stoatworks-backend checkout skips the XML half.
+`source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are vendored: fix
+the master and re-run `resolume-presets/sync.sh`.
+
+The installer runs once per process and only in Arena or Avenue. It keeps a
+ledger (key AN01) in Application Support / %APPDATA%, never deletes, and never
+overwrites a file it didn't write or one the user has edited since.
+`STOATWORKS_ARENA_PRESETS=off` stops it writing anything.
+
+Traps:
+
+- **`keep` is what a preset must not reset.** The kit writes every control it
+  isn't told to keep at its default. Here that is Mix and Arena's own Opacity,
+  which Arena adds to every effect, so a preset sets the whole machine.
+- **Choices are written by option NAME**, looked up in
+  `presets/arena-schema.json`'s `values` (harvested from Arena), never as a
+  position. Mode's names carry a double space after a single-digit position,
+  `"4  Heads 2+3"`, and Arena lists them exactly so. An extra typed with one
+  space names no option.
+- **The extras don't set Preset**, so it is written at its default, Custom.
+- **The crosscheck has no CMake**, hence `demo/tools/crosscheck/arena_presets_stub.cpp`.
+  A new source file the constructor reaches needs the same treatment there.
+- **The embedded XML makes the binary's strings big**: past the pipe buffer,
+  which is the here-string trap above.
+- **The installer never removes a preset you drop.** Remove a row and its file
+  stays on every machine that already has it.
+
+What the host has checked: in Arena 7.29 on macOS every one of the twelve is
+listed in the preset menu and recalls exactly the values `presets/arena.json`
+asks for (`arena_presets.py check`). That check sets values and reads them
+back over REST; it never looks at the picture. On Windows: in Arena 7.27.1 in a virtual machine with no graphics card, the CI build loads with all 28 controls as they should be, draws, and lists all twelve presets, each recalling exactly.
 
 ## The browser demo (2026-10-28)
 
@@ -206,7 +309,7 @@ of 2026-10-28, on slipstream's shape. What a reader of it must know:
   is applied wherever the C++ rounds to float -- the transport's hash takes the fractional
   part of numbers in the thousands, where float and double disagree in the third digit.
 - **`demo/tools/crosscheck/` holds the port to the real class.** `uniforms.cpp` drives
-  `Astronaught` itself in a CGL context through `scenario.mjs`'s 3,010 frames and reads
+  `Astronaught` itself in a CGL context through `scenario.mjs`'s 3,280 frames and reads
   every active uniform of its four programs back with glGetUniform after each frame, with
   the tape position, stride and slot table through the accessors astest already uses, and
   every GetFloatParameter. `frames.mjs` runs port.js through the same. The scenario: every
@@ -215,10 +318,15 @@ of 2026-10-28, on slipstream's shape. What a reader of it must know:
   (seedHostSent); presets through a host that restates everything every frame, one that
   restates controls but says Preset only when it changes, and one that consumes value
   events (the page's); 30, 60, 144 and 10 fps; a stalled frame and a clock jump back;
-  320 × 180, 640 × 360 and 1920 × 1080; and a fast tape run that rebases the slot table
-  several times. **Every integer and parameter identical; built `-ffp-contract=off`,
-  99.57% of 898,803 values bit-identical and the worst one float ulp (1.1e-7); native
-  arm64, 79.6% and 4.7e-6.** The tolerance is 1e-5 relative.
+  320 × 180, 640 × 360 and 1920 × 1080; a fast tape run that rebases the slot table
+  several times; and, from 0.1.4, instants drawn three times as Resolume draws them
+  (with the springs in, then on a slow tape whose record head skips frames), then a
+  stopped clock, one instant drawn twenty times. **Every integer and parameter
+  identical; of 980,073 values, 99.515% bit-identical built `-ffp-contract=off` and
+  77.557% native arm64, and the rest within the 1e-5 relative tolerance.** The
+  crosscheck builds the class from a hand-kept source list without CMake, so it has
+  none of the compiled-in presets: it links `arena_presets_stub.cpp`, an empty
+  `installBundled`, because the constructor still calls it.
 - **Mutants**, one token each in port.js, all twelve caught by the final scenario
   (2026-10-28): the scrape weight, the stride's two slots of headroom, the head at the end
   of the sweep instead of the start, the rebase threshold, a preset row, a Mode table cell,

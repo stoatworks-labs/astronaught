@@ -32,17 +32,27 @@ Three things follow, and they're what makes this a tape echo rather than a delay
   reading a different point on the tape, so each one sees the speed error from a different moment.
   That's the chorus.
 
-> **Before you rely on this:** 21 automated checks pass from a clean universal build. The GLSL tape
+> **This is v0.1.4.** Resolume draws each instant more than once, and that no longer runs the
+> machine fast or empties the spring tank; keyed and transparent clips stay clear where the key is
+> (see [Things worth knowing](#things-worth-knowing)); and Resolume's own preset menu has twelve
+> [presets](#presets-in-resolumes-preset-menu).
+>
+> **Before you rely on this:** 30 automated checks pass from a clean universal build. The GLSL tape
 > read agrees with an independent C++ implementation on every row to 1.6e-06; the twelve-position
 > Mode Selector is checked against Roland's own published table, including the three head
 > combinations the machine does **not** offer; a bypassed Astronaught returns the picture **byte for
-> byte**; and the drag is measured rather than taken on trust: after a 500 ms to 125 ms speed
-> change, head 1 is still reading 450 ms-old material.
+> byte**; a run drawn three times an instant, as Resolume draws it, is the same picture to the byte
+> as one drawn once; and the drag is measured rather than taken on trust: after a 500 ms to 125 ms
+> speed change, head 1 is still reading 450 ms-old material.
 >
-> **It's been loaded and rendered in Resolume Arena 7.27.1 on both macOS and Windows**, the
-> Windows run on Mesa llvmpipe, a completely different GLSL compiler, which is what makes it worth
-> doing. Both hosts read all 27 parameters correctly, with nothing truncated, and a factory preset
-> applies and holds on both.
+> **v0.1.4 has been loaded in Arena 7.29 on macOS**, where every preset in Resolume's own menu is
+> listed and recalls exactly the values it should. That check sets values and reads them back; it
+> never looks at the picture. v0.1.4 on Windows: in Arena 7.27.1 in a virtual machine with no graphics card, the CI build loads with all 28 controls as they should be, draws, and lists all twelve presets, each recalling exactly.
+>
+> **An earlier build was loaded and rendered in Resolume Arena 7.27.1 on both macOS and Windows**,
+> the Windows run on Mesa llvmpipe, a completely different GLSL compiler, which is what makes it
+> worth doing. Both hosts read all 27 parameters correctly, with nothing truncated, and a factory
+> preset applies and holds on both.
 >
 > Still open: **no operator has dragged a slider.** Every control was driven over Resolume's REST
 > API, so the inspector's feel is unjudged. **No NVIDIA or AMD driver has run it.** There's no
@@ -159,6 +169,33 @@ back to Custom.
 | **Sick Transport** | Everything wrong at once: worn heads, dropouts, a lurching capstan. |
 | **Spring Only** | Position 12. The tank, and no tape at all. |
 
+### Presets in Resolume's preset menu
+
+From v0.1.4 the same ten are in Resolume's own preset menu too (the dropdown at the top of the
+effect's panel), with two more the Preset dropdown doesn't have:
+
+| Preset | What it is |
+|---|---|
+| **Echoes Only** | Position 4 (heads 2 and 3) with Direct Volume and Reverb Volume at 0. Nothing but the echoes. |
+| **All Heads Wash** | Position 11, Intensity at 0.7, a long, dispersive tank (Reverb Time 0.8, Dispersion 0.75) and Reverb Volume up. Every head into a dense wash. |
+
+That's twelve. Picking one of the ten from Resolume's menu also sets the Preset dropdown, so the
+two agree; the two extras set it to **Custom**.
+
+There's nothing to install. The first time Arena or Avenue loads Astronaught, it writes them
+into `Documents/Resolume Arena/Presets/Video Effects/SW Astronaught/` (Avenue's own folder in
+Avenue) before Resolume reads that folder. Loaded anywhere but Resolume, it writes nothing.
+
+They set every control of the machine and leave only **Mix** and Arena's own **Opacity** alone.
+
+Resolume lists the Mode positions by the plugin's own names, which keep a double space after a
+single-digit position so the list lines up: `4  Heads 2+3`, `11 All + Rev`. If you set Mode by
+name from REST or Companion, match that exactly.
+
+Astronaught only replaces a preset it wrote and you haven't changed. Edit one and yours stays;
+delete one and it stays gone. Delete the `SW Astronaught` folder to get all twelve back, or set
+`STOATWORKS_ARENA_PRESETS=off` in the environment Resolume starts in to stop it writing anything.
+
 ## Things worth knowing
 
 **Turn Repeat Rate slowly, on purpose.** Almost every other delay plugin re-times its taps when you
@@ -167,6 +204,18 @@ it. Sweeping the knob is a performance move.
 
 **Intensity means the same thing in every position.** The head bus is levelled before the feedback,
 so position 11 doesn't run away at a setting that position 1 survives.
+
+**Resolume's preview doesn't run the tape.** Resolume draws each moment more than once, for its
+preview, its output and its thumbnails. Up to v0.1.3 every one of those draws ran the whole
+machine: the spring tank was emptied every frame (so Reverb Time did nothing, and **Spring Only**
+with Direct Volume at 0 was black), and the record head laid the same moment on the tape again,
+so echoes were recorded at the wrong density. From v0.1.4 a repeated draw only draws the output
+again, so the machine runs at the same speed however many places the layer is on screen.
+
+**Keyed and transparent clips stay clear where the key is.** From v0.1.4 the tape, the tank and the
+output treat alpha as coverage. Before, the reverb laid a dark veil over the whole frame at the
+Reverb Volume's opacity, half-transparent areas came out too dark, and hiss showed over areas the
+clip doesn't cover. Echoes of a keyed clip are keyed too. Opaque clips look exactly as they did.
 
 **A long delay is temporally coarser.** The tape holds a fixed number of passes, so reaching
 further back means recording less often. That's also what a real tape does at low speed (less
@@ -188,6 +237,11 @@ and loud in there.
 
 **No echoes at all.** Position 12 is Reverb Only: the tape's running and nothing is listening to
 it. Also check Echo Volume, and that Mix isn't at 0.
+
+**The reverb never rings, and Spring Only with Direct Volume at 0 is black.** That's v0.1.3 or
+earlier in Resolume; update to v0.1.4.
+
+**A dark veil over a keyed clip, or grain over the clear parts.** Also v0.1.3 or earlier.
 
 **Everything goes white.** Intensity is above unity and the loop is building. That's the machine
 working; bring Intensity or Input Level down.

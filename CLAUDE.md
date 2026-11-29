@@ -18,7 +18,8 @@ Read `AGENTS.md` before changing the tape, the heads or the loop.
 - Set anything by its host-facing name: `--set "Repeat Rate=0.35" --set "Mode=10"`
 
 ## Verify
-- **Everything (23 checks, clean universal build): `tools/verify.sh`**
+- **Everything (30 checks, clean universal build): `tools/verify.sh`** (the
+  Arena preset XML check is skipped without the stoatworks-backend checkout)
 - The whole machine: `./build/astest --all`
 - The Mode Selector against Roland's table: `./build/astest --modes`
 - The heads are at 1 : 2 : 3: `./build/astest --ratios`
@@ -28,13 +29,64 @@ Read `AGENTS.md` before changing the tape, the heads or the loop.
 - The three heads wobble independently: `./build/astest --chorus`
 - The GLSL tape read against `Tape.cpp`: `./build/astest --read`
 - Mix at zero is transparent: `./build/astest --identity`
+- Premultiplied in and out, clear stays clear: `./build/astest --alpha` (five
+  checks, all failing on the 0.1.3 shaders)
+- Drawn as Resolume draws it: `--repeat N` on any render draws every frame N
+  times at the same host time. verify.sh renders the defaults, Tape Ambience
+  (8), Spring Only (10) and Long Throw (3, 240 frames, stride 2) with and
+  without `--repeat 3` and compares the PNGs to the byte.
 - Every preset renders structure: `./build/astest --presets`
 - A hostile machine leaves no NaN: `./build/astest --guard`
 - No dead controls: `python3 tools/sweep.py`
 - The demo's shaders are the plugin's: `python3 demo/tools/check_shaders.py`
 - The demo's port against the plugin class: `demo/tools/crosscheck/crosscheck.sh`
+- Resolume's preset menu is current: `python3 tools/arena_presets_table.py --check`,
+  then the kit's `build . --check` (verify.sh runs both)
+
+## Presets in Resolume's own menu
+From 0.1.4 the plugin writes twelve presets into
+`Documents/Resolume Arena/Presets/Video Effects/SW Astronaught/` on first load in
+Arena or Avenue: the ten rows of `source/Presets.h`, plus Echoes Only and All
+Heads Wash from `presets/arena-extra.json`.
+- Change a row in `Presets.h` or an extra, then:
+  1. `python3 tools/arena_presets_table.py` regenerates `presets/arena.json`
+     from `source/Presets.h` plus `presets/arena-extra.json`.
+  2. `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build .`
+     writes `presets/arena/**.xml`, which CMake compiles in
+     (`arena_presets_embed(astronaught_core … AN01)` in `CMakeLists.txt`).
+  3. `tools/verify.sh` checks both are current.
+- `source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are vendored from
+  the kit: fix the master and re-run `resolume-presets/sync.sh`, never the copy.
+  `installBundled` is called in the constructor; it never deletes, never
+  overwrites a file it didn't write, and keeps its ledger in Application
+  Support / %APPDATA%. `STOATWORKS_ARENA_PRESETS=off` stops it.
+- `keep` is Mix and Arena's Opacity, so a preset sets the whole machine.
+- **Mode is written by option name, double spaces and all** (`"4  Heads 2+3"`,
+  `"11 All + Rev"`): that is how Arena lists it. An extra with one space is not
+  an option.
+- The crosscheck builds the class from a hand-kept source list without CMake,
+  so it links `demo/tools/crosscheck/arena_presets_stub.cpp` for
+  `installBundled`.
+- In Arena 7.29 on macOS every one is listed and recalls exactly what arena.json
+  asks for (`arena_presets.py check`). On Windows: in Arena 7.27.1 in a virtual machine with no graphics card, the CI build loads with all 28 controls as they should be, draws, and lists all twelve presets, each recalling exactly.
 
 ## Notes
+- ☠️ **Resolume draws each instant several times** (preview, output,
+  thumbnails) with the same SetTime. A step under `kRepeatSeconds` (0.5 ms) is a
+  repeat, at most `kMaxRepeats` (8) in a row; past that the clock is stuck and
+  every call is a frame again. A repeat winds nothing, records nothing, leaves
+  the tank alone and keeps `span` and `lastHostTime`; only the output stage
+  draws. At dt = 0 the tank pass writes black (`acc * 0 + src * 0`), and a
+  stride that counts draws lays the same instant on the tape twice.
+- ☠️ **Everything is PREMULTIPLIED, in and out.** Never multiply colour by its
+  own alpha again. The tank carries its own alpha (not `vec4( tank, 1 )`, which
+  put Reverb Volume into every pixel's alpha: a black veil on keyed clips).
+  Hiss is weighted by what is being recorded, or it lands on clear areas. The
+  gap loss filters alpha with the colour; the knee and the shelves don't touch
+  alpha.
+- ☠️ **verify.sh feeds grep here-strings, not `printf | grep -q`.** Once the
+  embedded preset XML took `strings` past the 64 KB pipe buffer (147 KB), the
+  printf died of SIGPIPE and both string checks failed with the strings present.
 - ☠️ **The tape is indexed by POSITION, never by time.** Every recognisable
   Space Echo behaviour — the drag, the chorus, the tear — is a consequence of
   that one decision. A version that stores a frame with a timestamp and
@@ -92,8 +144,9 @@ Read `AGENTS.md` before changing the tape, the heads or the loop.
 - `demo/port.js` is the CPU half by hand (Controls, Heads, Transport, Tape, Spring,
   Presets, Store's sizing, ProcessOpenGL's bookkeeping, SetFloatParameter). Change it
   with the C++: `demo/tools/crosscheck/crosscheck.sh` (verify.sh runs it; needs node, the
-  submodule and a GL context, ~40 s) drives the real class and the port through 3,010
-  frames and fails on any integer, parameter or uniform that differs. A new uniform is a
+  submodule and a GL context, ~40 s) drives the real class and the port through 3,280
+  frames, repeated instants and a stopped clock included, and fails on any integer,
+  parameter or uniform that differs. A new uniform is a
   new key in the pass's object in `AstronaughtFrames.frame()`.
 - The C++ is built twice there: `-ffp-contract=off` (bit-identical bar libm's last bits)
   and native (arm64 fuses multiply-adds JavaScript can't). Floats get 1e-5 relative.
@@ -104,8 +157,10 @@ Read `AGENTS.md` before changing the tape, the heads or the loop.
 
 ## Not done yet
 
-- **No NVIDIA or AMD driver has run it.** Verified on Apple's GLSL compiler and
-  on Mesa llvmpipe (win-lab, no GPU) — two compilers, no discrete-GPU driver.
+- **No NVIDIA or AMD driver has run it.** An earlier build was verified on
+  Apple's GLSL compiler and on Mesa llvmpipe (win-lab, no GPU) — two compilers,
+  no discrete-GPU driver. v0.1.4 has been loaded in Arena 7.29 on macOS and its
+  presets checked there; v0.1.4 on Windows: in Arena 7.27.1 in a virtual machine with no graphics card, the CI build loads with all 28 controls as they should be, draws, and lists all twelve presets, each recalling exactly.
 - **Never used on a show.** The macOS artefacts are Developer ID-signed and
   notarised, and have been since v0.1.0.
 - **No plugin-bench expectation.**
