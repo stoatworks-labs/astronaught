@@ -42,15 +42,15 @@ putting real frames through the real shipped shaders, rather than a screen captu
 
 ## Download
 
-**[v0.1.3](https://github.com/stoatworks-labs/astronaught/releases/tag/v0.1.3)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.4](https://github.com/stoatworks-labs/astronaught/releases/tag/v0.1.4)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`astronaught-0.1.3-macos-universal.dmg`](https://github.com/stoatworks-labs/astronaught/releases/download/v0.1.3/astronaught-0.1.3-macos-universal.dmg) | 233 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`astronaught-macos-universal.zip`](https://github.com/stoatworks-labs/astronaught/releases/latest/download/astronaught-macos-universal.zip) | 192 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`astronaught-0.1.4-macos-universal.dmg`](https://github.com/stoatworks-labs/astronaught/releases/download/v0.1.4/astronaught-0.1.4-macos-universal.dmg) | 281 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`astronaught-macos-universal.zip`](https://github.com/stoatworks-labs/astronaught/releases/latest/download/astronaught-macos-universal.zip) | 232 KB |
 
 </details>
 
@@ -59,8 +59,8 @@ putting real frames through the real shipped shaders, rather than a screen captu
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`astronaught-0.1.3-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/astronaught/releases/download/v0.1.3/astronaught-0.1.3-windows-x86_64-setup.exe) | 228 KB |
-| x64 · .zip archive | [`astronaught-windows-x86_64.zip`](https://github.com/stoatworks-labs/astronaught/releases/latest/download/astronaught-windows-x86_64.zip) | 121 KB |
+| x64 · .exe installer | [`astronaught-0.1.4-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/astronaught/releases/download/v0.1.4/astronaught-0.1.4-windows-x86_64-setup.exe) | 274 KB |
+| x64 · .zip archive | [`astronaught-windows-x86_64.zip`](https://github.com/stoatworks-labs/astronaught/releases/latest/download/astronaught-windows-x86_64.zip) | 148 KB |
 
 </details>
 
